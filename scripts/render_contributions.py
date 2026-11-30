@@ -22,6 +22,10 @@ INK = '#554b3d'
 FONT = json.loads(Path(__file__).with_name('handwritten-glyphs.json').read_text())
 
 
+class CalendarTotalMismatch(ValueError):
+    pass
+
+
 class CalendarHTML(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -78,8 +82,11 @@ def parse_calendar(source, login):
     if not header:
         raise ValueError('Could not validate the calendar total')
     total = int(header[1].replace(',', ''))
-    if sum(d['count'] for d in days) != total:
-        raise ValueError('Calendar total does not match the daily counts')
+    daily_total = sum(d['count'] for d in days)
+    if daily_total != total:
+        raise CalendarTotalMismatch(
+            f'Calendar total does not match the daily counts: header={total}, daily={daily_total}, '
+            f'range={days[0]["date"]}..{days[-1]["date"]} ({len(days)} days)')
     return {'login': login, 'source': f'https://github.com/users/{login}/contributions',
             'as_of': days[-1]['date'], 'total': total, 'days': days}
 
@@ -98,9 +105,10 @@ def fetch_calendar(login):
             if len(source) > 2_000_000:
                 raise ValueError('Unexpected calendar response size')
             return parse_calendar(source.decode('utf-8'), login)
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, CalendarTotalMismatch) as error:
             if attempt == 2:
                 raise
+            print(f'Calendar fetch attempt {attempt + 1}/3 failed; retrying: {error}', flush=True)
             time.sleep(2 ** attempt)
 
 

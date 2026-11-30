@@ -1,6 +1,9 @@
+from contextlib import redirect_stdout
+import io
 import unittest
 from datetime import date, timedelta
-from render_contributions import parse_calendar, render, weeks_from_days
+from unittest.mock import call, patch
+from render_contributions import fetch_calendar, parse_calendar, render, weeks_from_days
 
 
 def fixture():
@@ -43,6 +46,43 @@ class CalendarTests(unittest.TestCase):
         bad = fixture().replace('data-date="2025-11-09"', 'data-date="2025-11-10"')
         with self.assertRaises(ValueError):
             parse_calendar(bad, 'mazhujie')
+
+
+class CalendarFetchTests(unittest.TestCase):
+    @patch('render_contributions.time.sleep')
+    @patch('render_contributions.urllib.request.urlopen')
+    def test_refetches_inconsistent_total_and_recovers(self, urlopen, sleep):
+        good = fixture().encode()
+        bad = good.replace(b'1,201 contributions in the last year', b'999 contributions in the last year')
+        urlopen.return_value.__enter__.return_value.read.side_effect = [bad, good]
+        with redirect_stdout(io.StringIO()) as output:
+            data = fetch_calendar('mazhujie')
+        self.assertEqual(data['total'], 1201)
+        self.assertEqual(urlopen.call_count, 2)
+        sleep.assert_called_once_with(1)
+        for detail in ['header=999', 'daily=1201', '2025-11-08', '2026-11-07']:
+            self.assertIn(detail, output.getvalue())
+
+    @patch('render_contributions.time.sleep')
+    @patch('render_contributions.urllib.request.urlopen')
+    def test_persistent_inconsistent_total_still_fails(self, urlopen, sleep):
+        bad = fixture().replace('1,201 contributions in the last year', '999 contributions in the last year')
+        urlopen.return_value.__enter__.return_value.read.return_value = bad.encode()
+        with redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, 'header=999.*daily=1201.*2025-11-08.*2026-11-07'):
+                fetch_calendar('mazhujie')
+        self.assertEqual(urlopen.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(1), call(2)])
+
+    @patch('render_contributions.time.sleep')
+    @patch('render_contributions.urllib.request.urlopen')
+    def test_missing_tooltip_fails_without_retrying(self, urlopen, sleep):
+        bad = fixture().replace('<tool-tip for="day-0">1,200 contributions on January 1st.</tool-tip>', '')
+        urlopen.return_value.__enter__.return_value.read.return_value = bad.encode()
+        with self.assertRaisesRegex(ValueError, 'Missing or unexpected contribution tooltip'):
+            fetch_calendar('mazhujie')
+        self.assertEqual(urlopen.call_count, 1)
+        sleep.assert_not_called()
 
 
 if __name__ == '__main__':
